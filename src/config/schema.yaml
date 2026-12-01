@@ -1,0 +1,68 @@
+# The ontology: single source of truth. The extractor validates against it,
+# the graph builder writes from it, and db/constraints.py generates Cypher from it.
+version: 1
+
+entity_types:
+  Company:    {description: "Operator, service company, or midstream firm", properties: [ticker, role]}
+  Basin:      {description: "Producing basin or major play region", properties: [parent]}
+  Asset:      {description: "A named field, play, or block", properties: []}
+  Facility:   {description: "Processing plant, pipeline, or terminal", properties: []}
+  Person:     {description: "Executive officer or director", properties: []}
+  Regulation: {description: "A named rule, statute, or regulatory program", properties: []}
+  Risk:       {description: "A risk category from the fixed list", properties: []}
+  Commodity:  {description: "Crude oil, natural gas, or NGLs", properties: []}
+
+# Every node also gets these properties: id, type, name, aliases
+
+relationship_types:
+  ACQUIRED:          {source: [Company], target: [Company, Asset], description: "acquirer -> target company or asset. Put the year or value in detail."}
+  SUBSIDIARY_OF:     {source: [Company], target: [Company], description: "subsidiary -> parent"}
+  OPERATES_IN:       {source: [Company], target: [Basin], description: "company -> basin where it has operations"}
+  HOLDS_INTEREST_IN: {source: [Company], target: [Asset], description: "company -> named field, block or asset (working, royalty or mineral interest)"}
+  JV_PARTNER_WITH:   {source: [Company], target: [Company], description: "company -> joint-venture partner"}
+  SERVICES:          {source: [Company], target: [Company], description: "SERVICE company -> operator it serves (only if stated)"}
+  TRANSPORTS_VIA:    {source: [Company], target: [Facility], description: "company -> named pipeline, plant or terminal it uses"}
+  PRODUCES:          {source: [Company, Asset], target: [Commodity], description: "company or asset -> commodity"}
+  SUBJECT_TO:        {source: [Company], target: [Regulation], description: "company -> named regulation or rule"}
+  EXPOSED_TO:        {source: [Company], target: [Risk], description: "company -> risk category from the fixed list"}
+  EXECUTIVE_OF:      {source: [Person], target: [Company], description: "person -> company. Put the job title in detail."}
+  COMPETES_WITH:     {source: [Company], target: [Company], description: "only when the text explicitly names competitors"}
+
+# Properties stored on every edge. chunk_ids is what lets you cite the supporting text.
+edge_properties: [chunk_ids, doc_ids, confidence, evidence, detail]
+
+# Closed vocabularies: the extractor must pick from these (aliases map to the canonical name).
+closed_vocabularies:
+  Risk:
+    "Commodity price volatility": ["commodity price", "oil and gas prices", "price volatility"]
+    "Regulatory and permitting": ["permitting", "regulatory risk", "government regulation"]
+    "Climate transition": ["climate change", "climate", "emissions regulation", "energy transition"]
+    "Takeaway capacity": ["pipeline capacity", "midstream constraints", "transportation constraints"]
+    "Acquisition integration": ["integration risk", "acquisition risk", "m&a risk"]
+    "Operational and safety": ["operating hazards", "operational risk", "safety"]
+    "Cybersecurity": ["cyber", "cyber attack", "information security"]
+    "Cost inflation": ["inflation", "supply chain", "cost increases"]
+    "Reserves estimation": ["reserve estimates", "reserves risk"]
+    "Counterparty credit": ["credit risk", "counterparty risk"]
+    "Geopolitical": ["geopolitical risk", "war", "sanctions", "opec"]
+    "Water and seismicity": ["produced water", "induced seismicity", "water disposal"]
+  Commodity:
+    "Crude oil": ["oil", "crude", "condensate", "petroleum"]
+    "Natural gas": ["gas", "lng"]
+    "NGLs": ["ngl", "natural gas liquids"]
+
+# Seeded but open: unseeded basins still pass through entity resolution.
+seeds:
+  Basin:
+    Permian:      {aliases: ["Permian Basin"], parent: null}
+    Delaware:     {aliases: ["Delaware Basin"], parent: Permian}
+    Midland:      {aliases: ["Midland Basin"], parent: Permian}
+    Eagle Ford:   {aliases: ["Eagle Ford Shale"], parent: null}
+    Bakken:       {aliases: ["Williston", "Williston Basin", "Bakken/Three Forks"], parent: null}
+    DJ Basin:     {aliases: ["DJ", "Denver-Julesburg", "Denver-Julesburg Basin"], parent: null}
+    Appalachia:   {aliases: ["Appalachian Basin", "Marcellus"], parent: null}
+    Haynesville:  {aliases: ["Haynesville Shale", "Haynesville/Bossier"], parent: null}
+    Anadarko:     {aliases: ["Anadarko Basin"], parent: null}
+    Uinta:        {aliases: ["Uinta Basin"], parent: null}
+    Montney:      {aliases: [], parent: null}
+    Utica:        {aliases: ["Utica Shale"], parent: null}

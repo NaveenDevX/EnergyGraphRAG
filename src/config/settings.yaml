@@ -1,0 +1,402 @@
+# ============================================================
+# KNOWLEDGE GRAPH RAG — RUNTIME CONFIGURATION
+# ============================================================
+# Non-secret configuration only.
+# API keys, database passwords, and credentials belong in .env
+# ============================================================
+
+
+# ------------------------------------------------------------
+# 1. LLM MODELS
+# ------------------------------------------------------------
+models:
+  extraction: openai/gpt-oss-120b
+  synthesis: openai/gpt-oss-120b
+  router: openai/gpt-oss-120b
+
+  fallback:
+    provider: gemini
+    model: gemini-3.5-flash-lite
+    enabled: true
+
+
+# ------------------------------------------------------------
+# 2. LLM EXECUTION
+# ------------------------------------------------------------
+llm:
+  temperature: 0.0
+  max_retries: 3
+  timeout_seconds: 60
+  groq_429_cooldown_seconds: 30
+
+  extraction:
+    max_output_tokens: 2500
+    temperature: 0.0
+
+  routing:
+    max_output_tokens: 500
+    temperature: 0.0
+
+  synthesis:
+    max_output_tokens: 2000
+    temperature: 0.2
+
+
+# ------------------------------------------------------------
+# 3. KNOWLEDGE GRAPH EXTRACTION
+# ------------------------------------------------------------
+extraction:
+  max_attempts: 3
+  max_output_tokens: 2500
+  min_edge_confidence: 0.60
+
+  workers: 1
+
+  # Skip relationships below this confidence threshold.
+  reject_low_confidence_edges: true
+
+  # Cache extraction responses to avoid repeat API calls.
+  cache_enabled: true
+  cache_by_document_hash: true
+
+  # Estimated API cost per 1 million tokens (USD).
+  # Update according to the selected provider's actual pricing.
+  pricing:
+    input_usd_per_million_tokens: 0.0
+    output_usd_per_million_tokens: 0.0
+
+
+# ------------------------------------------------------------
+# 4. DOCUMENT CHUNKING
+# ------------------------------------------------------------
+chunking:
+  strategy: recursive_character
+
+  target_chars: 3200
+  overlap_chars: 400
+
+  min_chars: 500
+  max_chars: 4500
+
+  preserve_section_metadata: true
+  preserve_document_metadata: true
+
+  # SEC 10-K sections selected for processing.
+  keep_items:
+    - "1"
+    - "1A"
+    - "2"
+    - "7"
+    - "8"
+
+
+# ------------------------------------------------------------
+# 5. ENTITY RESOLUTION
+# ------------------------------------------------------------
+resolution:
+  normalize_names: true
+  lowercase_matching: true
+  remove_legal_suffixes: true
+
+  exact_match_first: true
+  embedding_similarity_enabled: true
+
+  similarity_threshold: 0.92
+  review_band: 0.85
+
+  # Similarity behavior:
+  # >= similarity_threshold  : automatic match
+  # >= review_band           : uncertain match
+  # < review_band            : create separate entity
+
+  alias_storage_enabled: true
+  canonical_name_required: true
+
+
+# ------------------------------------------------------------
+# 6. VECTOR RETRIEVAL
+# ------------------------------------------------------------
+retrieval:
+  top_k: 8
+
+  similarity_metric: cosine
+
+  min_similarity: 0.0
+
+  # Vector search
+  vector:
+    enabled: true
+    top_k: 8
+
+  # Graph search
+  graph:
+    enabled: true
+    max_hops: 3
+
+  # Hybrid retrieval
+  hybrid:
+    enabled: true
+    deduplicate_by_chunk_id: true
+    merge_graph_and_vector_results: true
+
+
+# ------------------------------------------------------------
+# 7. QUERY ROUTER
+# ------------------------------------------------------------
+router:
+  enabled: true
+
+  routes:
+    - GRAPH
+    - VECTOR
+    - BOTH
+
+  graph_keywords:
+    - relationship
+    - connected
+    - manufacturer
+    - supplier
+    - subsidiary
+    - acquisition
+    - competitor
+
+  vector_keywords:
+    - definition
+    - explain
+    - description
+    - policy
+    - risk
+    - overview
+
+  fallback_route: BOTH
+
+  # When uncertain, use hybrid retrieval.
+  low_confidence_fallback: BOTH
+
+
+# ------------------------------------------------------------
+# 8. GRAPH QUERY EXECUTION
+# ------------------------------------------------------------
+graph:
+  max_hops: 3
+
+  # Never allow LLM-generated arbitrary Cypher.
+  allow_generated_cypher: false
+
+  use_parameterized_queries: true
+  use_query_templates: true
+
+  max_results: 100
+
+  provenance_required: true
+  relationship_chunk_id_required: true
+
+
+# ------------------------------------------------------------
+# 9. CITATIONS & ANSWER VALIDATION
+# ------------------------------------------------------------
+citations:
+  enabled: true
+
+  require_citations: true
+  require_citation_per_claim: true
+
+  validate_chunk_ids: true
+  validate_retrieved_chunks_only: true
+
+  reject_invalid_citations: true
+  retry_invalid_answer: true
+
+  max_validation_attempts: 2
+
+
+# ------------------------------------------------------------
+# 10. SEC EDGAR DATA INGESTION
+# ------------------------------------------------------------
+sec:
+  enabled: true
+
+  forms:
+    - "10-K"
+
+  filings_per_company: 1
+
+  request_timeout_seconds: 30
+  requests_per_second: 5
+
+  retry_attempts: 3
+  retry_backoff_seconds: 2
+
+  download_cache_enabled: true
+
+  sections:
+    - "1"
+    - "1A"
+    - "2"
+    - "7"
+    - "8"
+
+
+# ------------------------------------------------------------
+# 11. BENCHMARKING
+# ------------------------------------------------------------
+benchmark:
+  enabled: true
+
+  total_questions: 100
+
+  question_distribution:
+    single_hop: 20
+    two_hop: 25
+    three_hop: 25
+    aggregation: 15
+    out_of_scope: 15
+
+  systems:
+    - vector_rag
+    - graph_vector_rag
+
+  metrics:
+    - accuracy
+    - citation_validity
+    - latency_ms
+    - cost_per_query
+
+  latency_percentiles:
+    - 50
+    - 95
+
+  track_graph_ingestion_cost: true
+
+
+# ------------------------------------------------------------
+# 12. LOGGING
+# ------------------------------------------------------------
+logging:
+  level: INFO
+
+  log_router_decisions: true
+  log_retrieval_results: true
+  log_citation_validation: true
+  log_api_usage: true
+
+  log_sensitive_data: false
+
+
+# ------------------------------------------------------------
+# 13. CORPUS — OIL & GAS COMPANIES
+# ------------------------------------------------------------
+universe:
+  - ticker: COP
+    name: ConocoPhillips
+    role: operator
+    aliases:
+      - ConocoPhillips Company
+      - Conoco
+
+  - ticker: EOG
+    name: EOG Resources
+    role: operator
+    aliases:
+      - EOG Resources, Inc.
+
+  - ticker: OXY
+    name: Occidental Petroleum
+    role: operator
+    aliases:
+      - Occidental
+      - OXY
+
+  - ticker: DVN
+    name: Devon Energy
+    role: operator
+    aliases:
+      - Devon
+
+  - ticker: FANG
+    name: Diamondback Energy
+    role: operator
+    aliases:
+      - Diamondback
+
+  - ticker: APA
+    name: APA Corporation
+    role: operator
+    aliases:
+      - APA
+      - Apache Corporation
+
+  - ticker: OVV
+    name: Ovintiv
+    role: operator
+    aliases:
+      - Ovintiv Inc.
+
+  - ticker: PR
+    name: Permian Resources
+    role: operator
+    aliases:
+      - Permian Resources Corporation
+
+  - ticker: EXE
+    name: Expand Energy
+    role: operator
+    aliases:
+      - Chesapeake Energy
+      - Chesapeake
+
+  - ticker: SM
+    name: SM Energy
+    role: operator
+    aliases:
+      - SM Energy Company
+
+  - ticker: CHRD
+    name: Chord Energy
+    role: operator
+    aliases:
+      - Oasis Petroleum
+      - Whiting Petroleum
+
+  - ticker: CRGY
+    name: Crescent Energy
+    role: operator
+    aliases:
+      - Crescent Energy Company
+
+  - ticker: SLB
+    name: SLB
+    role: service
+    aliases:
+      - Schlumberger
+
+  - ticker: HAL
+    name: Halliburton
+    role: service
+    aliases:
+      - Halliburton Company
+
+  - ticker: BKR
+    name: Baker Hughes
+    role: service
+    aliases:
+      - Baker Hughes Company
+
+  - ticker: NOV
+    name: NOV
+    role: service
+    aliases:
+      - NOV Inc.
+      - National Oilwell Varco
+
+  - ticker: TRGP
+    name: Targa Resources
+    role: midstream
+    aliases:
+      - Targa
+
+  - ticker: KRP
+    name: Kimbell Royalty Partners
+    role: royalty
+    aliases:
+      - Kimbells
