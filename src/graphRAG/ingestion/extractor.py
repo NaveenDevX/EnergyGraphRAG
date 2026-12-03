@@ -1,4 +1,4 @@
-"""Schema-validated relationship extraction with caching and Groq-to-Gemini fallback."""
+"""Schema-validated relationship extraction with caching and Gemini/Ollama routing."""
 from __future__ import annotations
 
 import hashlib
@@ -8,12 +8,13 @@ import re
 import threading
 import time
 import unicodedata
+import urllib.error
+import urllib.request
 from pathlib import Path
 from typing import Callable
 
 from google import genai
 from google.genai import types
-from openai import OpenAI
 from pydantic import ValidationError
 
 from graphRAG.config import DATA_DIR, env, schema_yaml, settings_yaml
@@ -49,12 +50,12 @@ def _groq(
     max_tokens: int,
     timeout: float,
 ) -> Extraction:
+    from openai import OpenAI
+
     client = OpenAI(
         api_key=api_key,
         base_url="https://api.groq.com/openai/v1",
         timeout=timeout,
-        # The caller owns retry/fallback policy. The SDK's implicit retries
-        # otherwise multiply each configured attempt and hide 429 cooldowns.
         max_retries=0,
     )
     response = client.chat.completions.create(
@@ -109,13 +110,59 @@ def _gemini(
     return Extraction.model_validate_json(response.text)
 
 
+def _extract_ollama(
+    user_prompt: str,
+    model: str = "qwen3:8b",
+    max_tokens: int = 2500,
+    timeout: float = 180.0,
+    num_ctx: int = 8192,
+    base_url: str = "http://localhost:11434",
+) -> Extraction:
+    url = f"{base_url.rstrip('/')}/api/chat"
+    payload = {
+        "model": model,
+        "stream": False,
+        "think": False,
+        "format": Extraction.model_json_schema(),
+        "messages": [
+            {"role": "system", "content": _SYSTEM_PROMPT},
+            {"role": "user", "content": user_prompt},
+        ],
+        "options": {
+            "num_ctx": num_ctx,
+            "num_predict": max_tokens,
+            "temperature": 0,
+        },
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw_body = resp.read().decode("utf-8")
+    except urllib.error.HTTPError as exc:
+        body = exc.read().decode("utf-8", errors="replace")
+        raise RuntimeError(f"Ollama HTTP {exc.code}: {body}") from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"Ollama connection error: {exc.reason}") from exc
+
+    parsed = json.loads(raw_body)
+    content = (parsed.get("message") or {}).get("content") or ""
+    if not content:
+        raise ValueError("Ollama returned an empty extraction")
+    return Extraction.model_validate_json(content)
+
+
 def _validate_evidence(extraction: Extraction, chunk_text: str) -> None:
     source = _word_tokens(chunk_text)
     for relationship in extraction.relationships:
         quote = _word_tokens(relationship.evidence)
         width = len(quote)
         found = bool(width) and any(
-            source[index:index + width] == quote
+            source[index : index + width] == quote
             for index in range(len(source) - width + 1)
         )
         if not found:
@@ -152,13 +199,16 @@ def _is_rate_limited(exc: Exception) -> bool:
     return "429" in str(exc) or "rate limit" in str(exc).lower()
 
 
-def _note_groq_rate_limit(exc: Exception, default_cooldown: float, max_cooldown: float = 30.0,) -> None:
+def _note_groq_rate_limit(
+    exc: Exception,
+    default_cooldown: float,
+    max_cooldown: float = 30.0,
+) -> None:
     global _GROQ_PAUSED_UNTIL, _GROQ_DISABLED_FOR_RUN
     headers = _response_headers(exc)
     remaining = headers.get("x-ratelimit-remaining-requests")
     with _GROQ_STATE_LOCK:
         if remaining is not None and str(remaining).strip() == "0":
-            # Daily request quota is exhausted; use Gemini for the rest of this run.
             _GROQ_DISABLED_FOR_RUN = True
             return
         raw_delay = (
@@ -270,11 +320,40 @@ def extract_chunk(chunk: Chunk, *, use_cache: bool = True) -> Extraction:
     rate_limit_cooldown = float(
         llm_cfg.get("groq_429_cooldown_seconds", 30)
     )
-
     max_cooldown = float(
         llm_cfg.get("groq_max_cooldown_seconds", 30)
     )
     cache_enabled = bool(use_cache and extraction_cfg.get("cache_enabled", True))
+
+    ollama_cfg = llm_cfg.get("ollama", {}) if isinstance(llm_cfg.get("ollama"), dict) else {}
+    ollama_model = str(
+        extraction_cfg.get("ollama_model")
+        or ollama_cfg.get("model")
+        or getattr(settings, "ollama_model", None)
+        or "qwen3:8b"
+    )
+    ollama_num_ctx = int(
+        extraction_cfg.get("ollama_num_ctx")
+        or ollama_cfg.get("num_ctx")
+        or 8192
+    )
+    ollama_base_url = str(
+        extraction_cfg.get("ollama_base_url")
+        or ollama_cfg.get("base_url")
+        or getattr(settings, "ollama_base_url", None)
+        or "http://localhost:11434"
+    )
+    ollama_enabled = bool(
+        extraction_cfg.get(
+            "ollama_enabled",
+            ollama_cfg.get("enabled", True),
+        )
+    )
+    provider_mode = str(
+        extraction_cfg.get("provider")
+        or llm_cfg.get("provider")
+        or "auto"
+    ).strip().lower()
 
     schema_version = str(schema_yaml().get("version", 1))
     ontology_text = render_ontology_for_prompt()
@@ -299,37 +378,52 @@ def extract_chunk(chunk: Chunk, *, use_cache: bool = True) -> Extraction:
             logger.warning(
                 "Ignoring invalid extraction cache for chunk %s (%s)",
                 chunk.chunk_id,
-                exc
+                exc,
             )
 
     providers: list[tuple[str, Callable[[], Extraction]]] = []
     user_prompt = _build_user_prompt(chunk.text, ontology_text)
 
-    if settings.groq_api_key:
+    if provider_mode == "ollama":
         providers.append((
-            "Groq",
-            lambda: _groq(
+            "Ollama",
+            lambda: _extract_ollama(
                 user_prompt,
-                settings.groq_api_key,
-                settings.groq_model,
-                max_tokens,
-                timeout,
+                model=ollama_model,
+                max_tokens=max_tokens,
+                timeout=max(timeout, 180.0),
+                num_ctx=ollama_num_ctx,
+                base_url=ollama_base_url,
             ),
         ))
-    if settings.gemini_fallback_api_key:
-        providers.append((
-            "Gemini",
-            lambda: _gemini(
-                user_prompt,
-                settings.gemini_fallback_api_key,
-                settings.gemini_model,
-                max_tokens,
-                timeout,
-            ),
-        ))
+    else:
+        if settings.gemini_fallback_api_key:
+            providers.append((
+                "Gemini",
+                lambda: _gemini(
+                    user_prompt,
+                    settings.gemini_fallback_api_key,
+                    settings.gemini_model,
+                    max_tokens,
+                    timeout,
+                ),
+            ))
+        if ollama_enabled:
+            providers.append((
+                "Ollama",
+                lambda: _extract_ollama(
+                    user_prompt,
+                    model=ollama_model,
+                    max_tokens=max_tokens,
+                    timeout=max(timeout, 180.0),
+                    num_ctx=ollama_num_ctx,
+                    base_url=ollama_base_url,
+                ),
+            ))
+
     if not providers:
         raise RuntimeError(
-            "Set GROQ_API_KEY and/or GEMINI_FALLBACK_API_KEY in .env"
+            "No extraction provider available: enable Ollama or set GEMINI_FALLBACK_API_KEY"
         )
 
     failures: list[str] = []
@@ -364,9 +458,7 @@ def extract_chunk(chunk: Chunk, *, use_cache: bool = True) -> Extraction:
                 failure = f"{provider_name} attempt {attempt + 1}: {type(exc).__name__}"
                 if status is not None:
                     failure += f" ({status})"
-                failures.append(
-                    failure
-                )
+                failures.append(failure)
                 logger.warning(
                     "%s extraction failed for %s (attempt %d/%d, status=%s): %s",
                     provider_name,
