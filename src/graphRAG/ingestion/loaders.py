@@ -6,18 +6,17 @@ import json
 import re
 import time
 import warnings
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import Iterator
 
 import requests
 from bs4 import BeautifulSoup, XMLParsedAsHTMLWarning
 
 from graphRAG.config import DATA_DIR, env, settings_yaml
 
-
-warnings.filterwarnings("ignore",category = XMLParsedAsHTMLWarning)
+warnings.filterwarnings("ignore", category=XMLParsedAsHTMLWarning)
 
 
 @dataclass(frozen=True)
@@ -45,11 +44,13 @@ class _SecClient:
             )
 
         self.session = requests.Session()
-        self.session.headers.update({
-            "User-Agent": identity,
-            "Accept-Encoding": "gzip, deflate",
-            "Accept": "application/json, text/html, */*",
-        })
+        self.session.headers.update(
+            {
+                "User-Agent": identity,
+                "Accept-Encoding": "gzip, deflate",
+                "Accept": "application/json, text/html, */*",
+            }
+        )
         rate = max(float(self.config.get("requests_per_second", 5)), 0.1)
         self.interval = 1.0 / min(rate, 8.0)
         self.last_request = 0.0
@@ -71,7 +72,7 @@ class _SecClient:
                         delay = (
                             float(retry_after)
                             if retry_after and retry_after.isdigit()
-                            else self.backoff * (2 ** attempt)
+                            else self.backoff * (2**attempt)
                         )
                         time.sleep(delay)
                         continue
@@ -80,7 +81,7 @@ class _SecClient:
             except requests.RequestException:
                 if attempt + 1 >= self.retries:
                     raise
-                time.sleep(self.backoff * (2 ** attempt))
+                time.sleep(self.backoff * (2**attempt))
         raise RuntimeError(f"SEC request failed after {self.retries} attempts: {url}")
 
 
@@ -88,7 +89,9 @@ def _filing_text(html: str) -> str:
     soup = BeautifulSoup(html, "lxml")
     for tag in soup(["script", "style", "ix:header", "ix:hidden"]):
         tag.decompose()
-    lines = [re.sub(r"\s+", " ", line).strip() for line in soup.get_text("\n").splitlines()]
+    lines = [
+        re.sub(r"\s+", " ", line).strip() for line in soup.get_text("\n").splitlines()
+    ]
     return "\n".join(line for line in lines if line)
 
 
@@ -113,7 +116,9 @@ def load_sec_10k_documents(
         companies = [row for row in universe if row["ticker"].upper() in wanted]
         missing = wanted - {row["ticker"].upper() for row in companies}
         if missing:
-            raise ValueError(f"Tickers are not in config/settings.yaml universe: {sorted(missing)}")
+            raise ValueError(
+                f"Tickers are not in config/settings.yaml universe: {sorted(missing)}"
+            )
     else:
         companies = universe
 
@@ -167,7 +172,9 @@ def load_sec_10k_documents(
             content_hash = hashlib.sha256(raw).hexdigest()
             text = _filing_text(raw.decode("utf-8", errors="replace"))
             parsed_filing_date = _parse_iso_date(filing_date)
-            parsed_report_date = _parse_iso_date(report_date, fallback=parsed_filing_date)
+            parsed_report_date = _parse_iso_date(
+                report_date, fallback=parsed_filing_date
+            )
             yield SourceDocument(
                 doc_id=f"sec:{ticker}:{accession}",
                 ticker=ticker,
@@ -183,7 +190,9 @@ def load_sec_10k_documents(
             )
 
 
-def load_local_text(path: str | Path, *, ticker: str, fiscal_year: int) -> SourceDocument:
+def load_local_text(
+    path: str | Path, *, ticker: str, fiscal_year: int
+) -> SourceDocument:
     """Load a local UTF-8 text/HTML file for development or a hand-curated sample."""
     source = Path(path)
     raw = source.read_bytes()

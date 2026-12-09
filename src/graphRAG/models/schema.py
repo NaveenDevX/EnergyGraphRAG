@@ -21,8 +21,7 @@ _SCHEMA = schema_yaml()
 def _check_identifiers(names) -> None:
     """Validate Cypher labels and relationship identifiers."""
     bad = [
-        name for name in names
-        if not isinstance(name, str) or not _SAFE.fullmatch(name)
+        name for name in names if not isinstance(name, str) or not _SAFE.fullmatch(name)
     ]
 
     if bad:
@@ -51,9 +50,7 @@ ENTITY_PROPERTIES: dict[str, set[str]] = {
     for entity, spec in _entity_types_raw.items()
 }
 
-CLOSED_VOCAB: dict[str, dict[str, list[str]]] = (
-    _SCHEMA.get("closed_vocabularies") or {}
-)
+CLOSED_VOCAB: dict[str, dict[str, list[str]]] = _SCHEMA.get("closed_vocabularies") or {}
 
 CLOSED_TYPES: set[str] = set(_entity_types_raw) & set(CLOSED_VOCAB)
 
@@ -74,9 +71,7 @@ def _normalize_basin_seeds(raw_seeds: Any) -> dict[str, dict[str, Any]]:
         for item in raw_seeds:
             if isinstance(item, dict) and item.get("name"):
                 name = str(item["name"])
-                normalized[name] = {
-                    k: v for k, v in item.items() if k != "name"
-                }
+                normalized[name] = {k: v for k, v in item.items() if k != "name"}
         return normalized
     return {}
 
@@ -85,9 +80,7 @@ BASIN_SEEDS: dict[str, dict[str, Any]] = _normalize_basin_seeds(
     (_SCHEMA.get("seeds") or {}).get("Basin")
 )
 
-EDGE_PROPERTIES: set[str] = set(
-    _SCHEMA.get("edge_properties") or []
-)
+EDGE_PROPERTIES: set[str] = set(_SCHEMA.get("edge_properties") or [])
 
 
 # ------------------------------------------------------------
@@ -129,9 +122,7 @@ def render_ontology_for_prompt() -> str:
         source = "/".join(spec.get("source") or [])
         target = "/".join(spec.get("target") or [])
 
-        lines.append(
-            f"- {name} ({source} -> {target}): {spec['description']}"
-        )
+        lines.append(f"- {name} ({source} -> {target}): {spec['description']}")
 
     relationship_rules = _SCHEMA.get("relationship_rules") or {}
 
@@ -142,16 +133,11 @@ def render_ontology_for_prompt() -> str:
             lines.append(f"- {name}: {rules}")
 
     for entity_type, vocabulary in CLOSED_VOCAB.items():
-        lines.extend([
-            "",
-            f"{entity_type} CLOSED VOCABULARY:"
-        ])
+        lines.extend(["", f"{entity_type} CLOSED VOCABULARY:"])
 
         for canonical, aliases in (vocabulary or {}).items():
             alias_list = [str(a) for a in (aliases or [])]
-            lines.append(
-                f"- {canonical}: {', '.join(alias_list)}"
-            )
+            lines.append(f"- {canonical}: {', '.join(alias_list)}")
 
     return "\n".join(lines)
 
@@ -173,8 +159,7 @@ class EntityRef(BaseModel):
 
         if self.type not in ENTITY_TYPES:
             raise ValueError(
-                f"Unknown entity type {self.type!r}; "
-                f"allowed: {sorted(ENTITY_TYPES)}"
+                f"Unknown entity type {self.type!r}; allowed: {sorted(ENTITY_TYPES)}"
             )
 
         if self.type in CLOSED_TYPES:
@@ -182,8 +167,7 @@ class EntityRef(BaseModel):
 
             if canonical is None:
                 raise ValueError(
-                    f"{self.name!r} is not in the allowed "
-                    f"{self.type} vocabulary"
+                    f"{self.name!r} is not in the allowed {self.type} vocabulary"
                 )
 
             self.name = canonical
@@ -213,16 +197,12 @@ class Relationship(BaseModel):
     def validate_relationship(self):
         if self.type not in REL_TYPES:
             raise ValueError(
-                f"Unknown relationship {self.type!r}; "
-                f"allowed: {sorted(REL_TYPES)}"
+                f"Unknown relationship {self.type!r}; allowed: {sorted(REL_TYPES)}"
             )
 
         source_types, target_types = ALLOWED[self.type]
 
-        if (
-            self.source.type not in source_types
-            or self.target.type not in target_types
-        ):
+        if self.source.type not in source_types or self.target.type not in target_types:
             raise ValueError(
                 f"{self.type} must go "
                 f"{sorted(source_types)} -> {sorted(target_types)}, "
@@ -239,6 +219,7 @@ class Extraction(BaseModel):
 # ------------------------------------------------------------
 # DOCUMENT CHUNK
 # ------------------------------------------------------------
+
 
 class Chunk(BaseModel):
     chunk_id: str = Field(min_length=1)
@@ -262,6 +243,7 @@ class Chunk(BaseModel):
 # GRAPH NODE
 # ------------------------------------------------------------
 
+
 class Node(BaseModel):
     id: str = Field(min_length=1)
 
@@ -278,15 +260,12 @@ class Node(BaseModel):
 
         if self.type not in ENTITY_TYPES:
             raise ValueError(
-                f"Unknown node type {self.type!r}; "
-                f"allowed: {sorted(ENTITY_TYPES)}"
+                f"Unknown node type {self.type!r}; allowed: {sorted(ENTITY_TYPES)}"
             )
 
         allowed_properties = ENTITY_PROPERTIES[self.type]
 
-        invalid_properties = (
-            set(self.properties) - allowed_properties
-        )
+        invalid_properties = set(self.properties) - allowed_properties
 
         if invalid_properties:
             raise ValueError(
@@ -295,11 +274,7 @@ class Node(BaseModel):
                 f"allowed: {sorted(allowed_properties)}"
             )
 
-        self.aliases = list({
-            alias.strip()
-            for alias in self.aliases
-            if alias.strip()
-        })
+        self.aliases = list({alias.strip() for alias in self.aliases if alias.strip()})
 
         if not self.name:
             raise ValueError("Node name cannot be empty")
@@ -310,6 +285,7 @@ class Node(BaseModel):
 # ------------------------------------------------------------
 # GRAPH EDGE
 # ------------------------------------------------------------
+
 
 class Edge(BaseModel):
     src: str = Field(min_length=1)
@@ -333,8 +309,7 @@ class Edge(BaseModel):
     def validate_edge(self):
         if self.rel not in REL_TYPES:
             raise ValueError(
-                f"Unknown edge relationship {self.rel!r}; "
-                f"allowed: {sorted(REL_TYPES)}"
+                f"Unknown edge relationship {self.rel!r}; allowed: {sorted(REL_TYPES)}"
             )
 
         if self.src == self.tgt:
@@ -348,27 +323,25 @@ class Edge(BaseModel):
 
         if self.valid_from and self.valid_to:
             if self.valid_to < self.valid_from:
-                raise ValueError(
-                    "valid_to cannot be earlier than valid_from"
-                )
+                raise ValueError("valid_to cannot be earlier than valid_from")
 
         return self
 
 
 __all__ = [
+    "ALLOWED",
+    "BASIN_SEEDS",
+    "CLOSED_TYPES",
+    "EDGE_PROPERTIES",
+    "ENTITY_PROPERTIES",
     "ENTITY_TYPES",
     "REL_TYPES",
-    "ALLOWED",
-    "ENTITY_PROPERTIES",
-    "CLOSED_TYPES",
-    "BASIN_SEEDS",
-    "EDGE_PROPERTIES",
+    "Chunk",
+    "Edge",
+    "EntityRef",
+    "Extraction",
+    "Node",
+    "Relationship",
     "canonical_closed",
     "render_ontology_for_prompt",
-    "EntityRef",
-    "Relationship",
-    "Extraction",
-    "Chunk",
-    "Node",
-    "Edge",
 ]

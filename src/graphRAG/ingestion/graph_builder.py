@@ -41,7 +41,9 @@ def _entity_node(ref: EntityRef) -> Node:
         target_key = _normalize(raw_name)
         for company in settings_yaml().get("universe", []):
             names = [company["name"], *company.get("aliases", [])]
-            if target_key and target_key in {_normalize(name) for name in names if _normalize(name)}:
+            if target_key and target_key in {
+                _normalize(name) for name in names if _normalize(name)
+            }:
                 canonical = company["name"]
                 aliases.extend(names)
                 if "ticker" in company:
@@ -118,9 +120,9 @@ def _write_edge(client, edge: Edge) -> None:
     doc_id = edge.doc_ids[0] if edge.doc_ids else None
     evidence = edge.evidence[0] if edge.evidence else None
 
-    edge_id = hashlib.sha256(
-        f"{edge.src}:{edge.rel}:{edge.tgt}".encode("utf-8")
-    ).hexdigest()[:32]
+    edge_id = hashlib.sha256(f"{edge.src}:{edge.rel}:{edge.tgt}".encode()).hexdigest()[
+        :32
+    ]
 
     query = f"""MATCH (s:Entity {{id: $src}})
     MATCH (t:Entity {{id: $tgt}})
