@@ -58,28 +58,18 @@ def env() -> Env:
     return Env(
         # SEC
         sec_user_agent=os.getenv("SEC_USER_AGENT", ""),
-
         # Neo4j
         neo4j_uri=os.getenv("NEO4J_URI", "bolt://localhost:7687"),
         neo4j_user=os.getenv("NEO4J_USER", "neo4j"),
         neo4j_password=os.getenv("NEO4J_PASSWORD", ""),
         neo4j_database=os.getenv("NEO4J_DATABASE", "neo4j"),
-
         # Groq
         groq_api_key=os.getenv("GROQ_API_KEY", ""),
         groq_model=os.getenv("GROQ_MODEL", "openai/gpt-oss-120b"),
-
         # Gemini fallback
-        gemini_fallback_api_key=os.getenv(
-            "GEMINI_FALLBACK_API_KEY", ""
-        ),
-        gemini_model=os.getenv(
-            "GEMINI_MODEL", "gemini-3.5-flash-lite"
-        ),
-
+        gemini_fallback_api_key=os.getenv("GEMINI_FALLBACK_API_KEY", ""),
+        gemini_model=os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite"),
         # Qdrant
         qdrant_api_key=os.getenv("QDRANT_API_KEY", ""),
-        qdrant_cluster_endpoint=os.getenv(
-            "QDRANT_CLUSTER_ENDPOINT", ""
-        ),
+        qdrant_cluster_endpoint=os.getenv("QDRANT_CLUSTER_ENDPOINT", ""),
     )

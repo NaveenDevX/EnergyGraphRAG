@@ -1,8 +1,9 @@
 """Thin wrapper around the Neo4j driver."""
+
 from __future__ import annotations
 
 import time
-from typing import Any
+from typing import Any, Self
 
 from neo4j import GraphDatabase
 from neo4j.exceptions import ServiceUnavailable
@@ -43,7 +44,7 @@ class Neo4jClient:
     def close(self) -> None:
         self._driver.close()
 
-    def __enter__(self) -> Neo4jClient:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *exc: object) -> None:

@@ -85,8 +85,7 @@ def _split(text: str, target: int, overlap: int) -> list[str]:
 def chunk_document(document: SourceDocument) -> list[Chunk]:
     cfg = settings_yaml().get("chunking", {})
     keep_items = {
-        str(item).upper()
-        for item in cfg.get("keep_items", ["1", "1A", "2", "7", "8"])
+        str(item).upper() for item in cfg.get("keep_items", ["1", "1A", "2", "7", "8"])
     }
     target = int(cfg.get("target_chars", 3200))
     overlap = int(cfg.get("overlap_chars", 400))

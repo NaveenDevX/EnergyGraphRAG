@@ -27,7 +27,17 @@ llm:
   temperature: 0.0
   max_retries: 3
   timeout_seconds: 60
-  groq_429_cooldown_seconds: 30
+  groq_429_cooldown_seconds: 60
+  groq_max_cooldown_seconds: 65
+
+  # Use the account's configured rolling-window budget conservatively.
+  groq:
+    tpm_limit: 8000
+    rpm_limit: 30
+    tpm_safety: 0.80
+
+  gemini:
+    rpm_limit: 10
 
   extraction:
     max_output_tokens: 2500
@@ -46,8 +56,11 @@ llm:
 # 3. KNOWLEDGE GRAPH EXTRACTION
 # ------------------------------------------------------------
 extraction:
+  provider: groq
+  ollama_enabled: false
   max_attempts: 3
-  max_output_tokens: 2500
+  max_output_tokens: 1200
+  max_rate_limit_waits: 2
   min_edge_confidence: 0.60
 
   workers: 1
@@ -64,7 +77,6 @@ extraction:
   pricing:
     input_usd_per_million_tokens: 0.0
     output_usd_per_million_tokens: 0.0
-
 
 # ------------------------------------------------------------
 # 4. DOCUMENT CHUNKING
@@ -114,7 +126,7 @@ resolution:
 
 
 # ------------------------------------------------------------
-# 6. VECTOR RETRIEVAL
+# 6A. VECTOR RETRIEVAL
 # ------------------------------------------------------------
 retrieval:
   top_k: 8
@@ -138,6 +150,22 @@ retrieval:
     enabled: true
     deduplicate_by_chunk_id: true
     merge_graph_and_vector_results: true
+
+# ------------------------------------------------------------
+# 6B. EMBEDDINGS & VECTOR INDEX
+# ------------------------------------------------------------
+embeddings:
+  model: Qwen/Qwen3-Embedding-0.6B
+  dimensions: 1024
+  normalize_embeddings: true
+  device: null          # auto-select CUDA, otherwise CPU
+  batch_size: 16
+
+  # Neo4j vector index settings
+  write_batch_size: 100
+  index_name: chunk_embedding_idx
+  vector_property: embedding
+  similarity_function: cosine
 
 
 # ------------------------------------------------------------

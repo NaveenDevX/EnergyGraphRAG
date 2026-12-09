@@ -3,6 +3,7 @@
 Start with a small pilot:
     python scripts/ingest.py --ticker COP --max-chunks 3
 """
+
 from __future__ import annotations
 
 import argparse
@@ -11,7 +12,7 @@ import logging
 from graphRAG.config import settings_yaml
 from graphRAG.db.neo4j_client import Neo4jClient
 from graphRAG.ingestion.chunking import chunk_document
-from graphRAG.ingestion.extractor import extract_chunk
+from graphRAG.ingestion.extractor import QuotaExhausted, extract_chunk
 from graphRAG.ingestion.graph_builder import write_chunk_extraction
 from graphRAG.ingestion.loaders import SourceDocument, load_sec_10k_documents
 
@@ -70,9 +71,7 @@ def main() -> None:
     if args.max_chunks:
         chunk_pairs = chunk_pairs[: args.max_chunks]
 
-    print(
-        f"Loaded {len(documents)} filing(s); selected {len(chunk_pairs)} chunk(s)."
-    )
+    print(f"Loaded {len(documents)} filing(s); selected {len(chunk_pairs)} chunk(s).")
     if args.dry_run:
         for document in documents:
             count = sum(1 for doc, _ in chunk_pairs if doc.doc_id == document.doc_id)
@@ -96,6 +95,10 @@ def main() -> None:
                 print(
                     f"[{chunk.ticker}] chunk {chunk.idx + 1}: {len(extraction.relationships)} relationship(s)"
                 )
+            except QuotaExhausted as exc:
+                failures += 1
+                logging.error("Stopping ingestion cleanly: %s", exc)
+                break
             except Exception as exc:
                 failures += 1
                 logging.exception(
