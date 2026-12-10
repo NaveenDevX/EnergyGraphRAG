@@ -24,7 +24,7 @@
     <td align="center"><b>2,010</b><br><sub>chunk nodes</sub></td>
     <td align="center"><b>531</b><br><sub>entity nodes</sub></td>
     <td align="center"><b>1,024-d</b><br><sub>normalized embeddings</sub></td>
-    <td align="center"><b>5 + 5</b><br><sub>entity and relationship types</sub></td>
+    <td align="center"><b>8 + 12</b><br><sub>entity and relationship types</sub></td>
   </tr>
 </table>
 <p align="center"><sub>Graph snapshot at time of writing. Counts grow as more tickers are ingested.</sub></p>
@@ -48,25 +48,25 @@
 
 ## 💡 What is EnergyGraphRAG?
 
-EnergyGraphRAG answers questions about upstream oil and gas companies from their public SEC 10-K filings. It combines a **knowledge graph** (who owns, operates, acquired, or leads what) with **vector search** over the filing text, so questions that span several related entities can be answered with a citation back to the source passage.
+EnergyGraphRAG answers questions about upstream oil and gas companies from their public SEC 10-K filings. It combines a **knowledge graph** (who owns, operates, acquired, transports via, or leads what) with **vector search** over the filing text, so questions spanning multiple entities, basins, assets, or risks can be answered with citations back to the supporting source chunks.
 
 **Questions it is built for**
 
-- Which subsidiaries does ConocoPhillips report, and which assets do they operate?
-- Who is the CEO of a company that acquired a given operator?
-- Which companies hold an interest in the same joint venture?
+- Which basins and assets does an operator hold interests in or operate across, and which subsidiaries does it control?
+- Which companies acquire or partner via joint ventures on assets or basins, and what risks or regulations are tied to them?
+- Who is an executive or director of a company, and what commodities or transport facilities are linked to its operations?
 
 > [!IMPORTANT]
 > Ingestion, the Neo4j schema, and chunk embeddings are complete. The retrieval and generation layers are **in development**. No accuracy or latency benchmarks have been run yet, so none are claimed here.
 
 ## ✨ Key Features
 
-- **Grounded extraction.** Every relationship carries a supporting quote that must appear in its source chunk before it is written to the graph.
-- **One database for graph and vectors.** Neo4j holds `:Entity` relationships and `:Chunk` embeddings, linked by chunk id.
-- **Free local embeddings.** `Qwen/Qwen3-Embedding-0.6B` runs on your machine with no API cost.
-- **Fault-tolerant extraction.** Groq is primary with automatic Gemini fallback, cooldown handling, and an on-disk cache so interrupted runs resume.
-- **Schema-driven.** One ontology file validates every extraction.
-- **Modular retrieval design.** Vector, keyword, graph, and text-to-Cypher retrievers with rank fusion, re-ranking, and citation-preserving context assembly (in development).
+- **Grounded extraction.** Every relationship carries supporting evidence (`evidence`, `detail`, `confidence`, `doc_ids`, and `chunk_ids`), verified against its source chunk before being written to the graph.
+- **One database for graph and vectors.** Neo4j holds `:Entity` nodes and relationships alongside `:Chunk` embeddings, linked via `chunk_ids`.
+- **Free local embeddings.** `Qwen/Qwen3-Embedding-0.6B` runs locally with no API cost, producing normalized 1,024-dimensional vectors.
+- **Fault-tolerant extraction.** Groq is primary with automatic Gemini fallback, cooldown handling, and an on-disk cache (`data/processed/extraction_cache/`) so interrupted runs resume cleanly.
+- **Schema-driven.** `src/config/schema.yaml` is the single source of truth for entity types, relationship types, edge properties, closed vocabularies, and seeded basins.
+- **Modular retrieval design.** Vector, keyword, graph, text-to-Cypher, and global retrievers with rank fusion, re-ranking, and citation-preserving context assembly (in development).
 
 ## 🚦 Project Status
 
@@ -94,14 +94,14 @@ flowchart LR
 
     subgraph NEO["Neo4j (Docker Compose)"]
         direction TB
-        F[("Entity graph<br/>nodes + relationships")]
+        F[("Entity graph<br/>8 types + 12 rels")]
         G[("Chunk nodes<br/>vector index")]
-        F <-->|chunk_id| G
+        F <-->|chunk_ids| G
     end
 
     subgraph RAG["Retrieval and generation (in development)"]
         direction TB
-        H["Query processor"] --> I["Vector / keyword /<br/>graph retrievers"]
+        H["Query processor"] --> I["Vector / keyword /<br/>graph / Cypher / global"]
         I --> J["Rank fusion + rerank"]
         J --> K["Context builder<br/>citations kept"]
         K --> L["LLM answer<br/>with citations"]
@@ -123,10 +123,10 @@ flowchart LR
 <details>
 <summary><b>Ingestion in detail</b></summary>
 
-1. **Load and chunk.** 10-K filings are fetched from SEC EDGAR, converted to text, and split by filing item. Each chunk carries `id`, `ticker`, `fiscal_year`, `item`, and `section_path`.
-2. **Extract.** An LLM returns entities and relationships as structured output, validated against the Pydantic `Extraction` model.
-3. **Ground.** Each relationship includes a supporting quote. If the quote is not found in the source chunk, the relationship is rejected before it reaches Neo4j.
-4. **Cache.** Validated extractions are stored in `data/processed/extraction_cache/`, so reruns do not repeat paid calls.
+1. **Load and chunk.** 10-K filings are fetched from SEC EDGAR, parsed, and split by filing item. Each chunk carries `id`, `ticker`, `fiscal_year`, `item`, and `section_path`.
+2. **Extract.** An LLM returns entities and relationships as structured output, validated against `src/config/schema.yaml` and the Pydantic `Extraction` model.
+3. **Ground.** Each relationship includes supporting evidence (`evidence` quote, `detail`, `confidence`, `doc_ids`, and `chunk_ids`). If the evidence quote does not match the source chunk, the relationship is rejected before reaching Neo4j.
+4. **Cache.** Validated extractions are stored under `data/processed/extraction_cache/`, so reruns do not repeat paid calls.
 5. **Embed.** `scripts/build_embeddings.py` embeds chunks with `Qwen/Qwen3-Embedding-0.6B` and stores normalized 1,024-dimensional vectors on `:Chunk` nodes.
 
 </details>
@@ -136,55 +136,64 @@ flowchart LR
 
 | Module | Role |
 |---|---|
-| `base.py` | Shared retriever interface |
-| `query_processor.py` | Query analysis: entities and ticker / fiscal-year filters |
+| `base.py` | Shared retriever models and interface |
+| `query_processor.py` | Query analysis: entities, tickers, basins, closed terms, and fiscal-year filters |
 | `vector_retriever.py` | Semantic search over `chunk_embedding_idx` |
 | `keyword_retriever.py` | Lexical search |
-| `graph_retriever.py` | Bounded multi-hop path traversal |
-| `text2cypher.py` | Natural-language-to-Cypher retrieval |
-| `global_retriever.py` | Corpus-level retrieval |
-| `hybrid_retriever.py` | Rank fusion across retrievers |
+| `graph_retriever.py` | Bounded multi-hop path traversal across ontology edges |
+| `text2cypher.py` | Schema-grounded natural-language-to-Cypher retrieval |
+| `global_retriever.py` | Broad / corpus-level retrieval |
+| `hybrid_retriever.py` | Deduplication and rank fusion across retrievers |
 | `reranker.py` | Re-ranking of fused candidates |
-| `context_builder.py` | Citation-preserving context assembly |
+| `context_builder.py` | Citation-preserving context assembly via `chunk_ids` and chunk metadata |
 
 </details>
 
 ## 🧠 Knowledge Graph Schema
 
-The source of truth is `src/config/schema.yaml`. Ingestion validates every extraction against it.
+The single source of truth is `src/config/schema.yaml` (`version: 1`). Every node includes `id`, `type`, `name`, and `aliases`, and every relationship stores `chunk_ids`, `doc_ids`, `confidence`, `evidence`, and `detail`.
 
-<table>
-<tr><th>Entity types</th><th>Relationship types</th></tr>
-<tr valign="top"><td>
+### Entity Types (8)
 
-| Type | Meaning |
-|---|---|
-| `Company` | Operator, service company, or midstream firm |
-| `Person` | Executive or officer |
-| `Subsidiary` | Company controlled by a parent |
-| `Joint Venture` | Jointly owned venture |
-| `Asset` | Named field, block, or facility |
+| Type | Extra Properties | Description |
+|---|---|---|
+| `Company` | `ticker`, `role` | Operator, service company, or midstream firm |
+| `Basin` | `parent` | Producing basin or major play region (supports parent hierarchy, e.g., `Delaware` and `Midland` under `Permian`) |
+| `Asset` | — | Named field, play, or block |
+| `Facility` | — | Processing plant, pipeline, or terminal |
+| `Person` | — | Executive officer or director |
+| `Regulation` | — | Named rule, statute, or regulatory program |
+| `Risk` | — | Risk category from the fixed 12-item `Risk` vocabulary |
+| `Commodity` | — | Commodity from the fixed 3-item `Commodity` vocabulary (`Crude oil`, `Natural gas`, `NGLs`) |
 
-</td><td>
+### Relationship Types (12)
 
-| Type | Typical pattern |
-|---|---|
-| `SUBSIDIARY_OF` | `Subsidiary → Company` |
-| `OWNS_INTEREST_IN` | `Company → Asset / JV` |
-| `OPERATES` | `Company → Asset` |
-| `ACQUIRED` | `Company → Company / Asset` |
-| `CEO_OF` | `Person → Company` |
+| Relationship | Source → Target | Notes |
+|---|---|---|
+| `ACQUIRED` | `Company` → `Company \| Asset` | Acquirer to target company or asset; year or value in `detail` |
+| `SUBSIDIARY_OF` | `Company` → `Company` | Subsidiary to parent company |
+| `OPERATES_IN` | `Company` → `Basin` | Company to basin where it operates |
+| `HOLDS_INTEREST_IN` | `Company` → `Asset` | Working, royalty, or mineral interest in a named field, block, or asset |
+| `JV_PARTNER_WITH` | `Company` → `Company` | Joint-venture partner relationship |
+| `SERVICES` | `Company` → `Company` | Service company to operator it serves (when explicitly stated) |
+| `TRANSPORTS_VIA` | `Company` → `Facility` | Company to pipeline, plant, or terminal used |
+| `PRODUCES` | `Company \| Asset` → `Commodity` | Company or asset to produced commodity (`Crude oil`, `Natural gas`, `NGLs`) |
+| `SUBJECT_TO` | `Company` → `Regulation` | Company to named regulation, statute, or program |
+| `EXPOSED_TO` | `Company` → `Risk` | Company to canonical risk category from the fixed list |
+| `EXECUTIVE_OF` | `Person` → `Company` | Executive or director to company; job title in `detail` |
+| `COMPETES_WITH` | `Company` → `Company` | Explicit competitor relationship stated in the filing |
 
-</td></tr>
-</table>
+### Closed Vocabularies & Seeded Basins
 
-Patterns show typical direction. Exact allowed endpoints are defined in `schema.yaml`.
+- **`Risk` (12 canonical categories):** `Commodity price volatility`, `Regulatory and permitting`, `Climate transition`, `Takeaway capacity`, `Acquisition integration`, `Operational and safety`, `Cybersecurity`, `Cost inflation`, `Reserves estimation`, `Counterparty credit`, `Geopolitical`, and `Water and seismicity` (with alias normalization in `schema.yaml`).
+- **`Commodity` (3 canonical types):** `Crude oil`, `Natural gas`, and `NGLs` (with alias normalization in `schema.yaml`).
+- **Seeded `Basin` entries:** `Permian`, `Delaware` (`parent: Permian`), `Midland` (`parent: Permian`), `Eagle Ford`, `Bakken`, `DJ Basin`, `Appalachia`, `Haynesville`, `Anadarko`, `Uinta`, `Montney`, and `Utica` (open for additional unseeded basins resolved during extraction).
 
 **`:Chunk` properties**
 
 | Property | Description |
 |---|---|
-| `id` | Stable chunk identifier |
+| `id` | Stable chunk identifier (referenced by edge `chunk_ids`) |
 | `ticker` | Company ticker |
 | `fiscal_year` | Fiscal year of the filing |
 | `item` | 10-K item the chunk comes from |
@@ -203,7 +212,7 @@ Windows PowerShell with a `.venv`.
 **1. Clone and create the environment**
 
 ```powershell
-git clone https://github.com/<your-username>/EnergyGraphRAG.git
+git clone [https://github.com/](https://github.com/)<your-username>/EnergyGraphRAG.git
 cd EnergyGraphRAG
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
