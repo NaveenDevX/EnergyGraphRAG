@@ -1,0 +1,6 @@
+Compare the items the question asks about, using only the evidence.
+- Use one section per company or fiscal year being compared, and cover the same dimensions in each section.
+- Where one side has no evidence for a dimension, write that explicitly instead of leaving it out.
+- Never merge figures or statements from different companies or fiscal years. Keep each one attached to its own company and year.
+- Finish with the differences and similarities that the evidence directly supports, each cited. Do not speculate about causes.
+- Mention any known gaps you are given, and say that the comparison is incomplete when a side is missing.

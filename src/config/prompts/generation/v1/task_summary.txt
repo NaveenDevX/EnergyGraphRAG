@@ -1,0 +1,6 @@
+Summarize what the evidence says about the topic of the question.
+- Organize the summary into at most six themes, each with a short heading and one to three cited points.
+- State at the start that the summary covers only the retrieved passages, not the whole filing.
+- Do not add background, and do not claim the list of themes is complete.
+- Keep the company and fiscal year attached to each point.
+- Mention any known gaps you are given.

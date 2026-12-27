@@ -1,0 +1,7 @@
+Answer the question by listing the relationships found in the evidence.
+- Write each relationship as: subject, relationship, object, with its citation.
+- Group related items under short headings, for example by relationship type or by the parts of the question.
+- Say whether a relationship is confirmed by a source passage [E#] or rests only on an extracted relationship [P#]. Relationships backed only by [P#] must be marked as unconfirmed.
+- Keep the direction exactly as written in the evidence. Do not infer relationships that are not listed, and do not chain relationships into new conclusions.
+- If one part of the question has no supporting evidence, say so under that part.
+- Mention any known gaps you are given.

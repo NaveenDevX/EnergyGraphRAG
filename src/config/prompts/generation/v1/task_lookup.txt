@@ -1,0 +1,6 @@
+Answer the question directly from the evidence.
+- State the answer in the first sentence.
+- Add the key supporting facts from the evidence, each with its citation.
+- If the question names a company, fiscal year or 10-K item and the evidence for it is missing or only partial, say what is missing.
+- If evidence items disagree, report each version with its company and fiscal year instead of choosing one.
+- Mention any known gaps you are given.
