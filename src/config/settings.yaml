@@ -73,7 +73,6 @@ extraction:
   cache_by_document_hash: true
 
   # Estimated API cost per 1 million tokens (USD).
-  # Update according to the selected provider's actual pricing.
   pricing:
     input_usd_per_million_tokens: 0.0
     output_usd_per_million_tokens: 0.0
@@ -101,7 +100,6 @@ chunking:
     - "7"
     - "8"
 
-
 # ------------------------------------------------------------
 # 5. ENTITY RESOLUTION
 # ------------------------------------------------------------
@@ -126,8 +124,10 @@ resolution:
 
 
 # ------------------------------------------------------------
-# 6A. VECTOR RETRIEVAL
+# 6. VECTOR RETRIEVAL & EMBEDDINGS
 # ------------------------------------------------------------
+
+# 6A. VECTOR RETRIEVAL
 retrieval:
   top_k: 8
 
@@ -151,14 +151,13 @@ retrieval:
     deduplicate_by_chunk_id: true
     merge_graph_and_vector_results: true
 
-# ------------------------------------------------------------
+
 # 6B. EMBEDDINGS & VECTOR INDEX
-# ------------------------------------------------------------
 embeddings:
   model: Qwen/Qwen3-Embedding-0.6B
   dimensions: 1024
   normalize_embeddings: true
-  device: null          # auto-select CUDA, otherwise CPU
+  device: null          # Auto-select CUDA, otherwise CPU
   batch_size: 16
 
   # Neo4j vector index settings
@@ -221,7 +220,40 @@ graph:
 
 
 # ------------------------------------------------------------
-# 9. CITATIONS & ANSWER VALIDATION
+# 9. ANSWER GENERATION
+# ------------------------------------------------------------
+generation:
+  prompt_dir: config/prompts/generation
+  prompt_version: v1
+
+  # Maximum token budget allocated to retrieved context.
+  context_token_budget: 3500
+
+  # Evidence sufficiency checks before answer generation.
+  gate:
+    min_vector_similarity: 0.0
+    min_path_confidence: 0.5
+
+  validator:
+     max_reported: 5
+     min_checked_value: 5
+
+    # Query intents requiring clarification.
+  clarify_intents:
+      - [comparison]
+
+  llm:
+    max_retries: 2
+    backoff_base_s: 0.5
+    backoff_max_s: 8
+    max_tokens: 1024
+    temperature: 0.0
+    timeout_s: 60
+    commit_after_chars: 0
+
+
+# ------------------------------------------------------------
+# 10. CITATIONS & ANSWER VALIDATION
 # ------------------------------------------------------------
 citations:
   enabled: true
@@ -239,7 +271,7 @@ citations:
 
 
 # ------------------------------------------------------------
-# 10. SEC EDGAR DATA INGESTION
+# 11. SEC EDGAR DATA INGESTION
 # ------------------------------------------------------------
 sec:
   enabled: true
@@ -266,7 +298,7 @@ sec:
 
 
 # ------------------------------------------------------------
-# 11. BENCHMARKING
+# 12. BENCHMARKING
 # ------------------------------------------------------------
 benchmark:
   enabled: true
@@ -298,7 +330,7 @@ benchmark:
 
 
 # ------------------------------------------------------------
-# 12. LOGGING
+# 13. LOGGING
 # ------------------------------------------------------------
 logging:
   level: INFO
@@ -312,7 +344,7 @@ logging:
 
 
 # ------------------------------------------------------------
-# 13. CORPUS — OIL & GAS COMPANIES
+# 14. CORPUS — OIL & GAS COMPANIES
 # ------------------------------------------------------------
 universe:
   - ticker: COP
