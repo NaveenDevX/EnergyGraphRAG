@@ -11,6 +11,7 @@ from graphRAG.generation.models import (
     Answer, AnswerStatus, Attempt, Citation, GateDecision, Message, StreamEvent, Usage,
 )
 from graphRAG.generation.prompt_manager import PromptBundle, PromptManager
+from graphRAG.generation.context_builder import build_context
 
 __all__ = [
     "Answer", "AnswerStatus", "AnswerValidator", "Attempt", "Citation", "ClientEvent",
