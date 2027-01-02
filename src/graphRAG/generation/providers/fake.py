@@ -21,6 +21,17 @@ class Step:
     output_tokens: int = 20
 
 
+    def __post_init__(self) -> None:
+        if self.fail_after_chars is not None:
+            if self.error is None:
+                raise ValueError("fail_after_chars requires error to be set")
+            if not (0 <= self.fail_after_chars < len(self.text)):
+                raise ValueError(
+                    f"fail_after_chars ({self.fail_after_chars}) must be in [0, {len(self.text)}) "
+                    "so the failure can trigger during streaming"
+                )
+
+
 def _as_step(item: "Step | str | Exception") -> Step:
     if isinstance(item, Step):
         return item

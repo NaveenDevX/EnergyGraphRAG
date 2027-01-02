@@ -1,222 +1,220 @@
-from __future__ import annotations
-
-from pathlib import Path
-from typing import Any
-
 import pytest
 
 from graphRAG.generation.answer_generator import AnswerGenerator
-from graphRAG.generation.answer_validator import AnswerValidator, ValidatorConfig
+from graphRAG.generation.answer_validator import AnswerValidator
 from graphRAG.generation.evidence_gate import EvidenceGate, GateConfig
 from graphRAG.generation.llm_client import (
-    ClientEvent,
-    LLMClient,
-    LLMClientConfig,
-    PermanentLLMError,
-    ProviderResult,
-    StreamPiece,
+    LLMClient, LLMClientConfig, PermanentLLMError, TransientLLMError,
 )
-from graphRAG.generation.models import Attempt, Message, Usage
 from graphRAG.generation.prompt_manager import PromptManager
-from graphRAG.retrieval.base import (
-    GraphEdgeRef,
-    GraphNodeRef,
-    GraphPath,
-    QueryRoute,
-    QuerySpec,
-    RetrievalResult,
-    RetrievedChunk,
-)
-from graphRAG.retrieval.evidence import EvidenceMap, LabeledContext
+from graphRAG.generation.providers.fake import FakeProvider, Step
+from graphRAG.retrieval.context_builder import ContextBuilder
+
+GOOD = "COP operates in the Permian Basin as described in the passage [E1]."
 
 
-class _FakeClock:
-    def __init__(self, step: float = 0.01) -> None:
-        self.now = 100.0
-        self.step = step
-
-    def __call__(self) -> float:
-        value = self.now
-        self.now += self.step
-        return value
-
-
-class _ScriptedProvider:
-    def __init__(
-        self,
-        name: str,
-        *,
-        complete_results: list[ProviderResult | Exception] | None = None,
-        stream_batches: list[list[StreamPiece | Exception]] | None = None,
-    ) -> None:
-        self.name = name
-        self.complete_calls = 0
-        self.stream_calls = 0
-        self._complete_results = list(complete_results or [])
-        self._stream_batches = list(stream_batches or [])
-
-    def complete(
-        self,
-        messages: list[Message],
-        *,
-        max_tokens: int,
-        temperature: float,
-        timeout_s: float,
-    ) -> ProviderResult:
-        self.complete_calls += 1
-        item = self._complete_results.pop(0)
-        if isinstance(item, Exception):
-            raise item
-        return item
-
-    def stream(
-        self,
-        messages: list[Message],
-        *,
-        max_tokens: int,
-        temperature: float,
-        timeout_s: float,
-    ):
-        self.stream_calls += 1
-        batch = self._stream_batches.pop(0)
-        for item in batch:
-            if isinstance(item, Exception):
-                raise item
-            yield item
-
-
-def _prompts_root() -> Path:
-    root = Path(__file__).resolve().parents[3] / "src" / "config" / "prompts"
-    if (root / "v1").is_dir():
-        return root
-    pytest.skip("Prompt templates not found at src/config/prompts/v1")
-
-
-def _make_chunk(chunk_id: str = "chk_1", ticker: str = "XOM", year: int = 2024) -> RetrievedChunk:
-    return RetrievedChunk(
-        chunk_id=chunk_id,
-        text=f"{ticker} FY{year} capital expenditures were $12.4 billion.",
-        ticker=ticker,
-        fiscal_year=year,
-        item="7",
-        section_path="MD&A > Liquidity and Capital Resources",
-        source_url="https://example.com/sec/filing",
-        sources=["vector"],
-        vector_score=0.91,
+def make_gen(prompt_root, *providers, gate=None, budget=3500, llm=None):
+    cb = ContextBuilder()
+    client = llm or LLMClient(list(providers), LLMClientConfig(),
+                              sleep=lambda s: None, jitter=lambda d: d)
+    return AnswerGenerator(
+        gate=gate or EvidenceGate(), prompts=PromptManager(prompt_root, "v1"), llm=client,
+        validator=AnswerValidator(),
+        build_context=lambda r: cb.build_labeled(r, token_budget=budget),
     )
 
 
-def _make_path(chunk_id: str = "chk_1") -> GraphPath:
-    nodes = [
-        GraphNodeRef(id="n_xom", type="Company", name="XOM"),
-        GraphNodeRef(id="n_permian", type="Basin", name="Permian Basin"),
-    ]
-    edges = [
-        GraphEdgeRef(
-            edge_id="e_1",
-            type="OPERATES_IN",
-            source_id="n_xom",
-            target_id="n_permian",
-            source_name="XOM",
-            target_name="Permian Basin",
-            confidence=0.92,
-            evidence=[chunk_id],
-            chunk_ids=[chunk_id],
-        )
-    ]
-    return GraphPath(nodes=nodes, edges=edges, evidence_chunk_ids=[chunk_id], score=0.92)
+def sent_prompt(provider) -> str:
+    return provider.requests[0][0][1].content
 
 
-def _make_result(
-    *,
-    intent: str = "lookup",
-    route: QueryRoute = "BOTH",
-    tickers: list[str] | None = None,
-    fiscal_years: list[int] | None = None,
-    chunks: list[RetrievedChunk] | None = None,
-    paths: list[GraphPath] | None = None,
-    warnings: list[str] | None = None,
-) -> RetrievalResult:
-    spec = QuerySpec(
-        raw_query="What was XOM CapEx in FY2024?",
-        normalized_query="xom capex fy2024",
-        intent=intent,  # type: ignore[arg-type]
-        route=route,
-        tickers=tickers if tickers is not None else ["XOM"],
-        fiscal_years=fiscal_years if fiscal_years is not None else [2024],
-    )
-    return RetrievalResult(
-        query=spec,
-        route=route,
-        chunks=chunks if chunks is not None else [_make_chunk()],
-        paths=paths if paths is not None else [],
-        warnings=warnings or [],
-    )
+# ------------------------------------------------------------------ generate()
+def test_happy_path(prompt_root, make_result, make_chunk):
+    p = FakeProvider("m1", [GOOD])
+    r = make_result(chunks=[make_chunk(1)])
+    a = make_gen(prompt_root, p).generate(r)
+    assert (a.status, a.text, a.warnings, a.gaps) == ("answered", GOOD, [], [])
+    assert [c.label for c in a.citations] == ["E1"] and a.citations[0].ticker == "COP"
+    assert a.evidence is not None and "E1" in a.evidence.chunks
+    assert (a.intent, a.route, a.gate_reason) == ("lookup", "BOTH", "ok")
+    assert a.versions["model"] == "m1" and a.versions["prompt_version"] == "v1" and a.versions["prompt_hash"]
+    assert {"gate_ms", "context_ms", "llm_ms", "validate_ms", "total_ms"} <= set(a.timings_ms)
+    assert a.usage.final_model == "m1" and p.calls == 1
 
 
-def _build_context(result: RetrievalResult) -> LabeledContext:
-    evidence = EvidenceMap()
-    lines: list[str] = []
-    for idx, chunk in enumerate(result.chunks, start=1):
-        label = f"E{idx}"
-        evidence.chunks[label] = chunk
-        lines.append(f"[{label}] {chunk.text}")
-    for idx, path in enumerate(result.paths, start=1):
-        label = f"P{idx}"
-        evidence.paths[label] = path
-        summary = " -> ".join(n.name for n in path.nodes)
-        lines.append(f"[{label}] {summary}")
-    return LabeledContext(text="\n".join(lines), evidence=evidence)
+def test_chunk_and_path_cited_together_expand_to_both_kinds(prompt_root, make_result, make_chunk, make_path):
+    p = FakeProvider("m1", ["ConocoPhillips operates in Basin 1 as described in the filing [E1, P1]."])
+    a = make_gen(prompt_root, p).generate(make_result(chunks=[make_chunk(1)], paths=[make_path(1)]))
+    assert a.text.endswith("[E1][P1].") and a.status == "answered" and a.warnings == []
+    chunk_c, path_c = a.citations
+    assert (chunk_c.kind, chunk_c.ticker, chunk_c.fiscal_year) == ("chunk", "COP", 2025)
+    assert path_c.kind == "path" and path_c.relation_text == "ConocoPhillips -[OPERATES_IN]-> Basin 1"
+    assert path_c.quotes and path_c.chunk_ids == ("c1",) and path_c.confidence == 0.9
+    assert "[P1] ConocoPhillips -[OPERATES_IN]-> Basin 1" in sent_prompt(p)
 
 
-def _make_generator(
-    *,
-    provider: _ScriptedProvider | None = None,
-    build_context_fn: Any = _build_context,
-    gate_config: GateConfig | None = None,
-    clock: _FakeClock | None = None,
-) -> tuple[AnswerGenerator, _ScriptedProvider]:
-    prov = provider or _ScriptedProvider(
-        "groq/test-model",
-        complete_results=[
-            ProviderResult(
-                text="XOM CapEx was $12.4 billion in FY2024 [E1, P1].",
-                input_tokens=40,
-                output_tokens=14,
-            )
-        ],
-        stream_batches=[[
-            StreamPiece(text="XOM CapEx was "),
-            StreamPiece(text="$12.4 billion [E1].", input_tokens=40, output_tokens=14),
-        ]],
-    )
-    llm = LLMClient(
-        [prov],
-        LLMClientConfig(max_retries=0, commit_after_chars=0),
-        sleep=lambda _: None,
-        clock=clock or _FakeClock(),
-    )
-    generator = AnswerGenerator(
-        gate=EvidenceGate(gate_config or GateConfig(min_vector_similarity=0.0)),
-        prompts=PromptManager(_prompts_root(), version="v1"),
-        llm=llm,
-        validator=AnswerValidator(ValidatorConfig(known_tickers=frozenset({"XOM", "CVX"}))),
-        build_context=build_context_fn,
-        clock=clock or _FakeClock(),
-    )
-    return generator, prov
+def test_prompt_contains_labeled_evidence_and_no_raw_ids(prompt_root, make_result, make_chunk):
+    p = FakeProvider("m1", [GOOD])
+    c = make_chunk(1, text="The Permian Basin is a core asset.")
+    make_gen(prompt_root, p).generate(make_result(chunks=[c]))
+    user = sent_prompt(p)
+    assert "[E1] (COP, FY2025, Item 1A, Risk Factors)" in user and "The Permian Basin is a core asset." in user
+    assert c.chunk_id not in user and "Which basins does COP operate in?" in user
 
 
-def test_generate_happy_path_normalizes_citations_and_versions() -> None:
-    result = _make_result(paths=[_make_path()])
+def test_intent_selects_task_template(prompt_root, make_result, make_chunk):
+    p = FakeProvider("m1", [GOOD])
+    make_gen(prompt_root, p).generate(make_result(chunks=[make_chunk(1)], intent="comparison"))
+    assert "Compare the items the question asks about" in sent_prompt(p)
 
-    def _ctx(res: RetrievalResult) -> LabeledContext:
-        ev = EvidenceMap()
-        ev.chunks["E1"] = res.chunks[0]
-        ev.paths["P1"] = res.paths[0]
-        return LabeledContext(text="[E1] chunk\n[P1] path", evidence=ev)
 
-    gen, prov = _make_generator(build_context_fn=_ctx)
-    answer = gen.generate(result)
+def test_gap_gives_partial_status_and_reaches_the_prompt(prompt_root, make_result, make_chunk):
+    p = FakeProvider("m1", [GOOD])
+    r = make_result(chunks=[make_chunk(1, fiscal_year=2025)], years=(2024, 2025), intent="lookup")
+    a = make_gen(prompt_root, p).generate(r)
+    assert a.status == "partial" and a.gaps == ["fiscal_year:2024"]
+    assert "No evidence was retrieved for fiscal year 2024." in sent_prompt(p)
 
-    assert prov.complete
+
+def test_gate_filtering_is_applied_before_the_prompt_is_built(prompt_root, make_result, make_chunk):
+    p = FakeProvider("m1", [GOOD])
+    weak = make_chunk(1, text="WEAK-MARKER text", vector_score=0.4)
+    strong = make_chunk(2, text="STRONG-MARKER text", vector_score=0.9)
+    gen = make_gen(prompt_root, p, gate=EvidenceGate(GateConfig(min_vector_similarity=0.7)))
+    gen.generate(make_result(chunks=[weak, strong]))
+    assert "STRONG-MARKER" in sent_prompt(p) and "WEAK-MARKER" not in sent_prompt(p)
+
+
+def test_abstain_makes_no_llm_call(prompt_root, make_result):
+    p = FakeProvider("m1", [GOOD])
+    a = make_gen(prompt_root, p).generate(make_result())
+    assert a.status == "abstained" and "couldn't find" in a.text and p.calls == 0
+    assert a.gate_reason == "no_relevant_evidence" and a.evidence is None and a.citations == []
+
+
+def test_clarify_makes_no_llm_call(prompt_root, make_result, make_chunk):
+    p = FakeProvider("m1", [GOOD])
+    r = make_result(chunks=[make_chunk(1)], intent="comparison", tickers=())
+    a = make_gen(prompt_root, p).generate(r)
+    assert a.status == "needs_clarification" and "which company" in a.text and p.calls == 0
+    assert "missing:company" in a.warnings
+
+
+def test_retrieval_failure_is_an_error_without_llm_call(prompt_root, make_result):
+    p = FakeProvider("m1", [GOOD])
+    a = make_gen(prompt_root, p).generate(make_result(warnings=["vector:error"]))
+    assert a.status == "error" and a.gate_reason == "retrieval_failed" and p.calls == 0
+    assert a.retrieval_warnings == ["vector:error"] and a.warnings == ["gate:retrieval_failed"]
+
+
+def test_budget_too_small_abstains_and_keeps_retrieval_warnings(prompt_root, make_result, make_chunk):
+    p = FakeProvider("m1", [GOOD])
+    r = make_result(chunks=[make_chunk(1)], warnings=["graph:error"])
+    a = make_gen(prompt_root, p, budget=5).generate(r)
+    assert a.status == "abstained" and a.gate_reason == "empty_after_budget" and p.calls == 0
+    assert a.retrieval_warnings == ["graph:error"]
+
+
+def test_llm_unavailable_becomes_error_answer_with_attempts(prompt_root, make_result, make_chunk):
+    p = FakeProvider("m1", [PermanentLLMError("blocked")])
+    a = make_gen(prompt_root, p).generate(make_result(chunks=[make_chunk(1)]))
+    assert a.status == "error" and a.text == "" and a.evidence is not None
+    assert [x.outcome for x in a.usage.attempts] == ["error"] and "all models failed" in a.warnings[0]
+
+
+def test_fallback_model_is_recorded_in_versions(prompt_root, make_result, make_chunk):
+    big = FakeProvider("big", [TransientLLMError("x")] * 3)
+    small = FakeProvider("small", [GOOD])
+    a = make_gen(prompt_root, big, small).generate(make_result(chunks=[make_chunk(1)]))
+    assert a.status == "answered" and a.versions["model"] == "small" and len(a.usage.attempts) == 4
+
+
+def test_invalid_labels_are_stripped_and_warned(prompt_root, make_result, make_chunk):
+    p = FakeProvider("m1", ["COP operates in the Permian Basin as described [E1][E99]."])
+    a = make_gen(prompt_root, p).generate(make_result(chunks=[make_chunk(1)]))
+    assert "[E99]" not in a.text and "invalid_labels:E99" in a.warnings and a.status == "answered"
+
+
+def test_answer_without_citations_is_flagged(prompt_root, make_result, make_chunk):
+    p = FakeProvider("m1", ["COP operates in the Permian Basin and has done so for years."])
+    a = make_gen(prompt_root, p).generate(make_result(chunks=[make_chunk(1)]))
+    assert "no_citations" in a.warnings and a.citations == []
+    assert a.status == "partial"     # current behavior: unverified answers share the "partial" status
+
+
+def test_degraded_retrieval_is_reported_but_still_answers(prompt_root, make_result, make_chunk):
+    p = FakeProvider("m1", [GOOD])
+    a = make_gen(prompt_root, p).generate(make_result(chunks=[make_chunk(1)], warnings=["graph:error"]))
+    assert a.status == "answered" and a.retrieval_warnings == ["graph:error"]
+
+
+def test_precheck_decision_can_be_turned_into_an_answer(prompt_root, make_result):
+    gen = make_gen(prompt_root, FakeProvider("m1", [GOOD]))
+    spec = make_result(intent="comparison", tickers=()).query
+    decision = gen.precheck(spec)
+    a = gen.answer_for_decision(spec, decision)
+    assert a.status == "needs_clarification" and "which company" in a.text
+
+
+# ------------------------------------------------------------------ stream()
+def kinds(events):
+    return [e.type for e in events]
+
+
+def test_stream_happy_path(prompt_root, make_result, make_chunk):
+    p = FakeProvider("m1", [GOOD + " [E99]"], chunk_size=10)
+    events = list(make_gen(prompt_root, p).stream(make_result(chunks=[make_chunk(1)])))
+    assert kinds(events)[:2] == ["status", "status"] and kinds(events)[-2:] == ["citations", "done"]
+    streamed = "".join(e.text for e in events if e.type == "delta")
+    assert "[E99]" in streamed                                  # raw text streams as written...
+    final = events[-1].answer
+    assert "[E99]" not in final.text and "invalid_labels:E99" in final.warnings   # ...the final answer is clean
+    assert events[-2].citations == final.citations and final.status == "answered"
+
+
+def test_stream_abstain_delivers_its_text_as_a_delta(prompt_root, make_result):
+    p = FakeProvider("m1", [GOOD])
+    events = list(make_gen(prompt_root, p).stream(make_result()))
+    done = events[-1].answer
+    assert events[-1].type == "done" and done.status == "abstained" and p.calls == 0
+    assert "".join(e.text for e in events if e.type == "delta") == done.text
+
+
+def test_stream_clarify_delivers_its_text_as_a_delta(prompt_root, make_result, make_chunk):
+    r = make_result(chunks=[make_chunk(1)], intent="comparison", tickers=())
+    events = list(make_gen(prompt_root, FakeProvider("m1", [GOOD])).stream(r))
+    assert events[-1].answer.status == "needs_clarification"
+    assert "which company" in "".join(e.text for e in events if e.type == "delta")
+
+
+def test_stream_gate_error_ends_with_an_error_event(prompt_root, make_result):
+    events = list(make_gen(prompt_root, FakeProvider("m1", [GOOD])).stream(make_result(warnings=["graph:error"])))
+    assert events[-1].type == "error" and events[-1].answer.status == "error"
+
+
+def test_stream_failure_after_commit_is_interrupted(prompt_root, make_result, make_chunk):
+    text = "COP operates in the Permian Basin as described in the passage [E1]."
+    p = FakeProvider("big", [Step(text=text, error=TransientLLMError("drop"), fail_after_chars=24)])
+    backup = FakeProvider("small", [GOOD])
+    events = list(make_gen(prompt_root, p, backup).stream(make_result(chunks=[make_chunk(1)])))
+    last = events[-1]
+    assert last.type == "error" and last.answer.status == "interrupted" and "citations" not in kinds(events)
+    assert last.answer.text == text[:24] == "".join(e.text for e in events if e.type == "delta")
+    assert backup.calls == 0 and last.answer.citations == []
+
+
+def test_stream_total_failure_before_output_is_an_error(prompt_root, make_result, make_chunk):
+    p = FakeProvider("m1", [PermanentLLMError("blocked")])
+    events = list(make_gen(prompt_root, p).stream(make_result(chunks=[make_chunk(1)])))
+    assert events[-1].type == "error" and events[-1].answer.status == "error"
+    assert "delta" not in kinds(events)
+
+
+def test_stream_that_yields_nothing_is_an_error_not_an_empty_answer(prompt_root, make_result, make_chunk):
+    class Silent:
+        def stream(self, messages):
+            return iter(())
+
+    events = list(make_gen(prompt_root, llm=Silent()).stream(make_result(chunks=[make_chunk(1)])))
+    assert events[-1].type == "error" and events[-1].answer.status == "error"
+    assert "empty_stream" in events[-1].answer.warnings

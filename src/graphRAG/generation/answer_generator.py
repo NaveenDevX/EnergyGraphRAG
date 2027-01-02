@@ -16,7 +16,9 @@ from graphRAG.retrieval.base import QuerySpec, RetrievalResult
 from graphRAG.retrieval.evidence import LabeledContext
 
 
-class ContextBuilder(Protocol):
+class ContextFn(Protocol):
+    """e.g. lambda r: ContextBuilder().build_labeled(r, token_budget=3500)"""
+
     def __call__(self, result: RetrievalResult) -> LabeledContext: ...
 
 
@@ -28,7 +30,7 @@ class AnswerGenerator:
         prompts: PromptManager,
         llm: LLMClient,
         validator: AnswerValidator,
-        build_context: ContextBuilder,
+        build_context: ContextFn,
         clock: Callable[[], float] = time.perf_counter,
     ) -> None:
         self.gate = gate
@@ -51,7 +53,7 @@ class AnswerGenerator:
         timings["gate_ms"] = self._ms(t_gate)
 
         if decision.action != "proceed" or decision.result is None:
-            return self._from_decision(spec, decision, timings, t0)
+            return self.answer_for_decision(spec, decision, timings, t0)
 
         t_ctx = self._clock()
         labeled = self.build_context(decision.result)
@@ -59,7 +61,7 @@ class AnswerGenerator:
 
         recheck = self.gate.recheck(labeled)
         if recheck is not None:
-            return self._from_decision(
+            return self.answer_for_decision(
                 spec,
                 recheck.model_copy(update={"warnings": decision.warnings}),
                 timings,
@@ -113,8 +115,8 @@ class AnswerGenerator:
         timings["gate_ms"] = self._ms(t_gate)
 
         if decision.action != "proceed" or decision.result is None:
-            answer = self._from_decision(spec, decision, timings, t0)
-            yield StreamEvent(type="done", answer=answer)
+            answer = self.answer_for_decision(spec, decision, timings, t0)
+            yield from self._terminal(answer)
             return
 
         t_ctx = self._clock()
@@ -123,13 +125,13 @@ class AnswerGenerator:
 
         recheck = self.gate.recheck(labeled)
         if recheck is not None:
-            answer = self._from_decision(
+            answer = self.answer_for_decision(
                 spec,
                 recheck.model_copy(update={"warnings": decision.warnings}),
                 timings,
                 t0,
             )
-            yield StreamEvent(type="done", answer=answer)
+            yield from self._terminal(answer)
             return
 
         bundle = self.prompts.build_messages(spec, labeled, gaps=decision.gaps)
@@ -172,6 +174,25 @@ class AnswerGenerator:
                 usage = event.usage or Usage()
 
         timings["llm_ms"] = self._ms(t_llm)
+        if not final_text.strip():
+            timings["total_ms"] = self._ms(t0)
+            answer = Answer(
+                question=spec.raw_query,
+                status="error",
+                text="",
+                gaps=decision.gaps,
+                warnings=[*bundle.warnings, "empty_stream"],
+                retrieval_warnings=decision.warnings,
+                gate_reason=decision.reason,
+                intent=spec.intent,
+                route=spec.route,
+                evidence=labeled.evidence,
+                usage=usage,
+                timings_ms=timings,
+                versions=self._versions(bundle, usage),
+            )
+            yield StreamEvent(type="error", text="empty_stream", answer=answer)
+            return
         answer = self._finalize(
             spec=spec,
             decision=decision,
@@ -183,6 +204,16 @@ class AnswerGenerator:
             t0=t0,
         )
         yield StreamEvent(type="citations", citations=answer.citations)
+        yield StreamEvent(type="done", answer=answer)
+
+    @staticmethod
+    def _terminal(answer: Answer) -> Iterator[StreamEvent]:
+        """Gate outcomes never reach the LLM; stream their text so delta-only clients still see it."""
+        if answer.status == "error":
+            yield StreamEvent(type="error", text=answer.warnings[0] if answer.warnings else "error", answer=answer)
+            return
+        if answer.text:
+            yield StreamEvent(type="delta", text=answer.text)
         yield StreamEvent(type="done", answer=answer)
 
     def _finalize(
@@ -221,14 +252,16 @@ class AnswerGenerator:
             versions=self._versions(bundle, usage),
         )
 
-    def _from_decision(
+    def answer_for_decision(
         self,
         spec: QuerySpec,
         decision: GateDecision,
-        timings: dict[str, float],
-        t0: float,
+        timings: dict[str, float] | None = None,
+        t0: float | None = None,
     ) -> Answer:
-        timings["total_ms"] = self._ms(t0)
+        timings = {} if timings is None else timings
+        if t0 is not None:
+            timings["total_ms"] = self._ms(t0)
         if decision.action == "abstain":
             text = self.prompts.render_abstain(spec, reason=decision.reason)
             status: AnswerStatus = "abstained"
@@ -236,11 +269,11 @@ class AnswerGenerator:
         elif decision.action == "clarify":
             text = self.prompts.render_clarify(decision.missing)
             status = "needs_clarification"
-            warnings = list(decision.missing)
+            warnings = [f"missing:{slot}" for slot in decision.missing]
         else:
             text = ""
             status = "error"
-            warnings = list(decision.missing)
+            warnings = [f"gate:{decision.reason}"]
 
         return Answer(
             question=spec.raw_query,
